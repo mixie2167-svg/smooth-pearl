@@ -18,7 +18,7 @@ public abstract class CameraMixin {
     // "update" in newer ones; listing both lets whichever exists match.
     @Inject(method = {"setup", "update"}, at = @At("TAIL"))
     private void smoothpearl$applyGlide(CallbackInfo ci) {
-        Vec3 offset = PearlGlide.currentOffset();
+        Vec3 offset = PearlGlide.clippedOffset(this.position);
         if (offset != Vec3.ZERO) {
             this.position = this.position.add(offset);
         }

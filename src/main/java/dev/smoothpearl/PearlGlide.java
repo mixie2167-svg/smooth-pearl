@@ -2,6 +2,10 @@ package dev.smoothpearl;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -24,6 +28,8 @@ public final class PearlGlide {
     private static final double PER_BLOCK_MS = 10.0;
     private static final double MIN_MS = 250.0;
     private static final double MAX_MS = 700.0;
+    /** How far the camera stays away from a block it would otherwise pass through. */
+    private static final double WALL_MARGIN = 0.35;
     // ---------------------
 
     private static boolean pearlThrown;
@@ -99,5 +105,32 @@ public final class PearlGlide {
         double t = (double) elapsed / (double) durationNanos;
         double eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; // easeInOutCubic
         return startOffset.scale(1.0 - eased);
+    }
+
+    /**
+     * Same as currentOffset(), but shortened so the camera never goes through
+     * blocks (it stops just in front of them, like the third-person camera).
+     * camPos is where the camera would be without any glide (the new eye position).
+     */
+    public static Vec3 clippedOffset(Vec3 camPos) {
+        Vec3 offset = currentOffset();
+        if (offset == Vec3.ZERO) return Vec3.ZERO;
+
+        Minecraft mc = Minecraft.getInstance();
+        Level level = mc.level;
+        LocalPlayer player = mc.player;
+        if (level == null || player == null) return offset;
+
+        double len = offset.length();
+        if (len < 1.0E-4) return offset;
+
+        Vec3 target = camPos.add(offset);
+        BlockHitResult hit = level.clip(new ClipContext(
+                camPos, target, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, player));
+        if (hit.getType() == HitResult.Type.MISS) return offset;
+
+        double allowed = hit.getLocation().distanceTo(camPos) - WALL_MARGIN;
+        if (allowed <= 0) return Vec3.ZERO;
+        return offset.scale(Math.min(1.0, allowed / len));
     }
 }
