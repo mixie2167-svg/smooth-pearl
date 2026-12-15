@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "package": "dev.smoothpearl.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "CameraMixin",
+    "ClientPacketListenerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

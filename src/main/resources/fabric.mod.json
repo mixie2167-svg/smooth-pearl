@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "smoothpearl",
+  "version": "${version}",
+  "name": "Smooth Pearl",
+  "description": "Ender pearl teleports glide the camera to the landing spot instead of snapping. Nothing else is changed.",
+  "authors": [],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.smoothpearl.SmoothPearlClient"]
+  },
+  "mixins": ["smoothpearl.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.19.1",
+    "minecraft": ">=26.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
