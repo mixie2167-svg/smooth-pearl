@@ -4,22 +4,21 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
-import net.minecraft.world.level.ClipContext;
+import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Holds the camera offset that makes a pearl teleport glide instead of snap.
+ * Makes a pearl teleport glide instead of snap.
  *
  * On teleport the real player moves instantly. We keep the camera at the old
- * spot by storing offset = (old camera pos - new camera pos), then shrink that
- * offset to zero over a short, eased duration. CameraMixin adds the offset on
- * top of the camera position every frame.
+ * spot and fly it to the new one along an arc that lifts over the terrain.
+ * Farther pearls glide faster. CameraMixin adds the result on top of the
+ * camera position every frame.
  */
 public final class PearlGlide {
     // ---- Tweak these ----
@@ -28,13 +27,22 @@ public final class PearlGlide {
     /** Ignore tiny server corrections. */
     private static final double MIN_DISTANCE = 1.5;
     private static final double MAX_DISTANCE = 512.0;
-    /** Glide time = clamp(BASE + distance * PER_BLOCK, MIN, MAX) in milliseconds. */
-    private static final double BASE_MS = 200.0;
-    private static final double PER_BLOCK_MS = 10.0;
-    private static final double MIN_MS = 250.0;
-    private static final double MAX_MS = 700.0;
-    /** How far the camera stays away from a block it would otherwise pass through. */
-    private static final double WALL_MARGIN = 0.35;
+
+    /**
+     * Glide time in milliseconds = NEAR_MS - distance * SPEEDUP_MS_PER_BLOCK,
+     * kept between MIN_MS and NEAR_MS. Farther pearl = shorter time = faster pull.
+     */
+    private static final double NEAR_MS = 550.0;
+    private static final double SPEEDUP_MS_PER_BLOCK = 4.0;
+    private static final double MIN_MS = 140.0;
+
+    /** Small always-on arc: lift = min(distance * BASE_ARC_PER_BLOCK, BASE_ARC_MAX). */
+    private static final double BASE_ARC_PER_BLOCK = 0.06;
+    private static final double BASE_ARC_MAX = 4.0;
+    /** The camera stays at least this far above the tallest ground/tree on the way. */
+    private static final double CLEARANCE = 2.5;
+    /** Highest the arc is allowed to go. */
+    private static final double MAX_LIFT = 48.0;
     // ---------------------
 
     private static boolean pearlThrown;
@@ -43,6 +51,7 @@ public final class PearlGlide {
     private static Vec3 pendingBefore;
 
     private static Vec3 startOffset = Vec3.ZERO;
+    private static double liftHeight;
     private static long startNanos;
     private static long durationNanos;
 
@@ -99,6 +108,7 @@ public final class PearlGlide {
         pearlThrown = false;
         pendingBefore = null;
         startOffset = Vec3.ZERO;
+        liftHeight = 0;
     }
 
     /** Called at the start of the position packet handler (main thread only). */
@@ -113,7 +123,7 @@ public final class PearlGlide {
             return;
         }
         // Include any glide still in progress so back-to-back pearls chain smoothly.
-        pendingBefore = player.getEyePosition().add(currentOffset());
+        pendingBefore = player.getEyePosition().add(glideOffset());
     }
 
     /** Called at the end of the position packet handler. */
@@ -127,57 +137,62 @@ public final class PearlGlide {
             return;
         }
 
-        LocalPlayer player = Minecraft.getInstance().player;
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
         if (player == null) return;
 
-        Vec3 offset = before.subtract(player.getEyePosition());
+        Vec3 after = player.getEyePosition();
+        Vec3 offset = before.subtract(after);
         double dist = offset.length();
         if (dist < MIN_DISTANCE || dist > MAX_DISTANCE) return;
 
-        double ms = Math.max(MIN_MS, Math.min(MAX_MS, BASE_MS + dist * PER_BLOCK_MS));
+        // Farther = faster.
+        double ms = Math.max(MIN_MS, Math.min(NEAR_MS, NEAR_MS - dist * SPEEDUP_MS_PER_BLOCK));
+
+        liftHeight = computeLift(mc.level, before, after, dist);
         startOffset = offset;
         startNanos = System.nanoTime();
         durationNanos = (long) (ms * 1_000_000.0);
         pearlThrown = false;
     }
 
+    /**
+     * How high the middle of the arc must be so the camera flies over the
+     * terrain between the two points.
+     */
+    private static double computeLift(Level level, Vec3 from, Vec3 to, double dist) {
+        double lift = Math.min(dist * BASE_ARC_PER_BLOCK, BASE_ARC_MAX);
+        if (level == null) return lift;
+
+        int samples = (int) Math.max(8, Math.min(64, dist / 2.0));
+        for (int i = 1; i < samples; i++) {
+            double u = (double) i / samples;
+            double x = from.x + (to.x - from.x) * u;
+            double y = from.y + (to.y - from.y) * u;
+            double z = from.z + (to.z - from.z) * u;
+
+            int ground = level.getHeight(Heightmap.Types.MOTION_BLOCKING, Mth.floor(x), Mth.floor(z));
+            double needed = ground + CLEARANCE - y;
+            if (needed <= 0) continue;
+
+            double shape = Math.max(4.0 * u * (1.0 - u), 0.3);
+            lift = Math.max(lift, needed / shape);
+        }
+        return Math.min(lift, MAX_LIFT);
+    }
+
     /** Offset to add to the camera position this frame. */
-    public static Vec3 currentOffset() {
+    public static Vec3 glideOffset() {
         if (startOffset == Vec3.ZERO) return Vec3.ZERO;
         long elapsed = System.nanoTime() - startNanos;
         if (elapsed >= durationNanos) {
             startOffset = Vec3.ZERO;
+            liftHeight = 0;
             return Vec3.ZERO;
         }
         double t = (double) elapsed / (double) durationNanos;
-        double eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; // easeInOutCubic
-        return startOffset.scale(1.0 - eased);
-    }
-
-    /**
-     * Same as currentOffset(), but shortened so the camera never goes through
-     * blocks (it stops just in front of them, like the third-person camera).
-     * camPos is where the camera would be without any glide (the new eye position).
-     */
-    public static Vec3 clippedOffset(Vec3 camPos) {
-        Vec3 offset = currentOffset();
-        if (offset == Vec3.ZERO) return Vec3.ZERO;
-
-        Minecraft mc = Minecraft.getInstance();
-        Level level = mc.level;
-        LocalPlayer player = mc.player;
-        if (level == null || player == null) return offset;
-
-        double len = offset.length();
-        if (len < 1.0E-4) return offset;
-
-        Vec3 target = camPos.add(offset);
-        BlockHitResult hit = level.clip(new ClipContext(
-                camPos, target, ClipContext.Block.VISUAL, ClipContext.Fluid.NONE, player));
-        if (hit.getType() == HitResult.Type.MISS) return offset;
-
-        double allowed = hit.getLocation().distanceTo(camPos) - WALL_MARGIN;
-        if (allowed <= 0) return Vec3.ZERO;
-        return offset.scale(Math.min(1.0, allowed / len));
+        double p = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; // easeInOutCubic, 0 -> 1
+        double lift = liftHeight * 4.0 * p * (1.0 - p);                       // arc: 0 at both ends
+        return startOffset.scale(1.0 - p).add(0.0, lift, 0.0);
     }
 }
