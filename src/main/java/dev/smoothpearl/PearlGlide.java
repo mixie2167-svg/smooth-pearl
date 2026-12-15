@@ -1,12 +1,17 @@
 package dev.smoothpearl;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Holds the camera offset that makes a pearl teleport glide instead of snap.
@@ -41,7 +46,48 @@ public final class PearlGlide {
     private static long startNanos;
     private static long durationNanos;
 
+    // "Forget this chunk" messages that arrived during a glide. The server sends
+    // them the moment you teleport, which would make the terrain around your
+    // starting spot vanish while the camera is still there. We hold them back
+    // until the glide is over, then apply them.
+    private record DeferredForget(ClientPacketListener listener, ClientboundForgetLevelChunkPacket packet) {}
+    private static final List<DeferredForget> deferred = new ArrayList<>();
+    private static boolean replaying;
+
     private PearlGlide() {}
+
+    public static boolean isGliding() {
+        if (startOffset == Vec3.ZERO) return false;
+        return System.nanoTime() - startNanos < durationNanos;
+    }
+
+    /** True if this chunk-forget message should be held back (main thread only). */
+    public static boolean shouldDeferForget() {
+        return !replaying && isGliding() && Minecraft.getInstance().isSameThread();
+    }
+
+    public static void deferForget(ClientPacketListener listener, ClientboundForgetLevelChunkPacket packet) {
+        deferred.add(new DeferredForget(listener, packet));
+    }
+
+    /** Applies held-back chunk-forget messages once the glide has finished. */
+    public static void flushDeferred() {
+        if (deferred.isEmpty() || isGliding()) return;
+        List<DeferredForget> copy = new ArrayList<>(deferred);
+        deferred.clear();
+        replaying = true;
+        try {
+            for (DeferredForget d : copy) {
+                try {
+                    d.listener().handleForgetLevelChunk(d.packet());
+                } catch (Exception ignored) {
+                    // connection may have closed; nothing to do
+                }
+            }
+        } finally {
+            replaying = false;
+        }
+    }
 
     public static void onPearlThrown() {
         pearlThrown = true;
@@ -49,6 +95,7 @@ public final class PearlGlide {
     }
 
     public static void reset() {
+        deferred.clear();
         pearlThrown = false;
         pendingBefore = null;
         startOffset = Vec3.ZERO;

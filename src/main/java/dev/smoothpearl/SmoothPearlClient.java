@@ -1,6 +1,7 @@
 package dev.smoothpearl;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.minecraft.world.InteractionResult;
@@ -17,6 +18,9 @@ public class SmoothPearlClient implements ClientModInitializer {
             }
             return InteractionResult.PASS;
         });
+
+        // Apply any held-back chunk unloads once the glide is over.
+        ClientTickEvents.END_CLIENT_TICK.register(client -> PearlGlide.flushDeferred());
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> PearlGlide.reset());
     }
